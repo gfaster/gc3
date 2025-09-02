@@ -144,8 +144,16 @@ fn main() {
     unsafe { cx.collect() };
 
     {
-        root!(cx => _v, _r2, _r3, _r4, _r5, _r6);
+        root!(cx => v);
+        set_root!(cx => v = NoisyDrop("v1"));
+        set_root!(cx => v = true);
+        set_root!(cx => v = NoisyDrop("v2"));
+        set_root!(cx => v = true);
+        set_root!(cx => v = NoisyDrop("v3"));
+        set_root!(cx => v = true);
+        let _ = *v;
     }
+    unsafe { cx.collect() };
 
 
 }

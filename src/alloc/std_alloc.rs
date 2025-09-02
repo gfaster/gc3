@@ -63,7 +63,7 @@ pub unsafe fn alloc(root: &Allocation, layout: Layout) -> NonNull<u8> {
 
     let next = root.next.get();
     let prev = NonNull::from(root);
-    unsafe {next.as_ref().prev.set(NonNull::from(&*header))}
+    unsafe {next.as_ref().prev.set(NonNull::new_unchecked(header))}
     unsafe { (*header).next.set(next) };
     unsafe { (*header).prev.set(prev) };
     root.next.set(unsafe { NonNull::new_unchecked(header) });
