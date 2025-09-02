@@ -37,7 +37,13 @@ impl<Ptr> RootInner<Ptr> {
         let base = self.prev.get();
         let next = unsafe { base.as_ref().next.get() };
         debug_assert_ne!(next, self.next.get(), "root is not partially linked (either unlink or fully linked)");
-        let this = NonNull::from(&*self);
+        // If you're looking at this and thinking: "this looks pretty cursed", you'd be right!
+        //
+        // We're exploiting what is *technically* Undefined Behavior regarding aliasing of Pin in
+        // order to pass Miri. In order to allow for keeping &mut accross await boundaries, Pin
+        // allows for a hole in mutable aliasing, but we have to construct the pointer directly
+        // from the Pin, and not from a reference.
+        let this = unsafe { std::mem::transmute_copy::<Pin<&'slot mut Self>, NonNull<Self>>(&self) };
         self.next.set(next);
         self.prev.set(base);
         unsafe { (*next.as_ptr()).prev.set(this); }
@@ -71,7 +77,9 @@ pub struct UnsetRoot<'a, Ptr> {
 impl<'a, Ptr> UnsetRoot<'a, Ptr> {
     pub unsafe fn set(self, p: Ptr) -> RootMut<'a, Ptr> {
         let mut root = unsafe { self.root.link_finish() };
-        let _ = unsafe { root.as_mut().map_unchecked_mut(|r| r.p.write(p)) };
+        let mut dest = unsafe { root.as_mut().map_unchecked_mut(|r| &mut r.p ) };
+        // set via Pin::set so that hopefully we avoid invalid retagging?
+        dest.set(MaybeUninit::new(p));
         RootMut { root }
     }
 }
@@ -315,6 +323,12 @@ impl<Ptr> RootSentinel<Ptr> {
             unsafe { curr = (*curr).next.get().as_ptr() };
             (curr != end).then_some(curr) 
         })
+    }
+}
+
+impl<Ptr> Drop for RootSentinel<Ptr> {
+    fn drop(&mut self) {
+        let _ = unsafe { Box::from_raw(self.inner.as_ptr()) };
     }
 }
 

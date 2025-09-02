@@ -1,9 +1,6 @@
 //! Basic example implementation where it's all dyn 
-//!
-//! requires nightly Rust to avoid Crimes
-#![feature(ptr_metadata)]
 
-use std::{alloc::Layout, any::Any, ptr::{self, NonNull}};
+use std::{alloc::Layout, any::Any, mem::MaybeUninit, ptr::NonNull};
 
 use gc3::{root, roots::RootSentinel, set_root, trace::{Trace, Tracer}, Context, ContextExt, FromInCx, GcAllocator, Object, Pointer};
 
@@ -39,15 +36,17 @@ impl<T: Any + Trace<DynPtr> + ?Sized> DynObj for T {}
 /// [sound]: https://doc.rust-lang.org/reference/type-coercions.html#r-coerce.unsized.composite
 #[repr(C)]
 pub struct DynObjContainer<T: ?Sized> {
-    meta: ptr::DynMetadata<dyn DynObj>,
-    obj: T,
+    /// points to self. This is a workaround for pointer metadata
+    ///
+    /// Must always be init after construction.
+    ptr: MaybeUninit<NonNull<DynObjContainer<dyn DynObj>>>,
+    obj: T
 }
 
 
 impl DynObjContainer<()> {
     unsafe fn instance(this: NonNull<Self>) -> NonNull<DynObjContainer<dyn DynObj>> {
-        let meta = unsafe { (*this.as_ptr()).meta };
-        NonNull::from_raw_parts(this, meta)
+        unsafe { (*this.as_ptr()).ptr.assume_init_read() }
     }
 }
 
@@ -86,11 +85,14 @@ unsafe impl Pointer for DynPtr {
 unsafe impl<T: DynObj> FromInCx<T> for DynPtr {
     fn from_cx_unguarded<Cx: Context<Ptr = Self>>(cx: &Cx, val: T) -> Self {
         let obj = DynObjContainer {
-            meta: ptr::metadata::<dyn DynObj>(&val),
+            ptr: MaybeUninit::uninit(),
             obj: val,
         };
         let backing = unsafe { cx.allocator().alloc(Layout::new::<DynObjContainer<T>>()).cast::<DynObjContainer<T>>() };
         unsafe { backing.write(obj); }
+        let p: NonNull<DynObjContainer<dyn DynObj>> = backing;
+        // explicitly use MaybeUninit::write to avoid accidentally doing a pointer write
+        unsafe { MaybeUninit::write(&mut (*p.as_ptr()).ptr, p); }
         DynPtr {
             inner: backing,
         }
@@ -125,14 +127,16 @@ fn main() {
         set_root!(cx => d1 = NoisyDrop("d1"));
         {
             // this root will be dropped sooner
-            root!(cx => _d2);
-            set_root!(cx => _d2 = NoisyDrop("d2"));
+            root!(cx => d2);
+            set_root!(cx => d2 = NoisyDrop("d2"));
 
             set_root!(cx => r1 = 10);
             set_root!(cx => r2 = true);
 
             assert_eq!(*r1, 10);
             assert_eq!(*r2, true);
+            drop(d2);
+            println!("dropped root of d2");
             unsafe { cx.collect() };
         }
         println!("alive: {}", d1.0);
@@ -140,7 +144,7 @@ fn main() {
     unsafe { cx.collect() };
 
     {
-        root!(cx => v, r2, r3, r4, r5, r6);
+        root!(cx => _v, _r2, _r3, _r4, _r5, _r6);
     }
 
 
