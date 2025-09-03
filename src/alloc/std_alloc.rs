@@ -75,10 +75,13 @@ pub unsafe fn free(alloc: NonNull<u8>, layout: Layout) {
     let (layout, off) = Allocation::layout_with_obj(layout).unwrap();
     let alloc = unsafe { alloc.byte_sub(off).cast::<Allocation>() };
     let header = unsafe { alloc.as_ref() };
-    let next = unsafe { header.next.get().as_ref() };
-    let prev = unsafe { header.prev.get().as_ref() };
-    next.prev.set(NonNull::from(prev));
-    prev.next.set(NonNull::from(next));
+    // get both next pointer and next ref to avoid stacked borrows issues
+    let next = header.next.get();
+    let next_ref = unsafe { header.next.get().as_ref() };
+    let prev = header.prev.get();
+    let prev_ref = unsafe { header.prev.get().as_ref() };
+    next_ref.prev.set(prev);
+    prev_ref.next.set(next);
     unsafe { std::alloc::dealloc(alloc.cast().as_ptr(), layout); }
 }
 

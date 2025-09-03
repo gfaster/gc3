@@ -1,4 +1,4 @@
-use std::{cell::Cell, marker::{PhantomData, PhantomPinned}, mem::MaybeUninit, ops::{Deref, DerefMut}, pin::Pin, ptr::NonNull};
+use std::{cell::Cell, marker::{PhantomData, PhantomPinned}, mem::{transmute, transmute_copy, MaybeUninit}, ops::{Deref, DerefMut}, pin::Pin, ptr::NonNull};
 
 use crate::{FromInCx, Pointer};
 
@@ -82,6 +82,14 @@ impl<'a, Ptr> UnsetRoot<'a, Ptr> {
         dest.set(MaybeUninit::new(p));
         RootMut { root }
     }
+
+    pub fn set_from<'prev, R>(self, p: R) -> RootMut<'a, Ptr> where
+        'a: 'prev,
+        Ptr: Clone,
+        R: Into<Root<'prev, Ptr>>
+    {
+        unsafe { self.set(p.into().get_ptr().clone()) }
+    }
 }
 
 // repr transparent since RootMut::deref is implemented via transmute
@@ -112,11 +120,35 @@ impl<'slot, Ptr> Root<'slot, Ptr> {
 }
 
 impl<'slot, Ptr> Root<'slot, Ptr> {
-    pub fn get_ptr(&'slot self) -> &'slot Ptr {
-        let p = &self.root.p;
-        unsafe { p.assume_init_ref() }
+    pub fn get_ptr(&self) -> &'slot Ptr {
+        unsafe { self.root.get_ref().p.assume_init_ref() }
     }
 }
+
+impl<'slot, 'a, Ptr> From<&'a RootMut<'slot, Ptr>> for Root<'a, Ptr> {
+    fn from(value: &'a RootMut<'slot, Ptr>) -> Self {
+        value.to_root()
+    }
+}
+
+impl<'slot, Ptr> From<RootMut<'slot, Ptr>> for Root<'slot, Ptr> {
+    fn from(value: RootMut<'slot, Ptr>) -> Self {
+        value.into_root()
+    }
+}
+
+impl<'slot, Ptr, T> From<RootTypedMut<'slot, Ptr, T>> for Root<'slot, Ptr> {
+    fn from(value: RootTypedMut<'slot, Ptr, T>) -> Self {
+        value.into_untyped().into_root()
+    }
+}
+
+impl<'slot, 'a, Ptr, T> From<&'a RootTypedMut<'slot, Ptr, T>> for Root<'a, Ptr> {
+    fn from(value: &'a RootTypedMut<'slot, Ptr, T>) -> Self {
+        *value.as_untyped()
+    }
+}
+
 
 impl<Ptr> Clone for Root<'_, Ptr> {
     fn clone(&self) -> Self {
@@ -127,6 +159,8 @@ impl<Ptr> Clone for Root<'_, Ptr> {
 impl<Ptr> Copy for Root<'_, Ptr> { }
 
 // repr transparent since deref (both to and from) is implemented via transmute
+//
+// since Root is Copy, it would be unsound to implement Deref to it
 #[repr(transparent)]
 pub struct RootMut<'slot, Ptr> {
     root: Pin<&'slot mut RootInner<Ptr>>
@@ -136,13 +170,37 @@ impl<'slot, Ptr> RootMut<'slot, Ptr> {
     pub unsafe fn set(&mut self, p: Ptr) {
         let _ = unsafe { self.root.as_mut().map_unchecked_mut(|r| r.p.write(p)) };
     }
+
+    pub fn set_from<'a, R>(&mut self, p: R)
+    where 
+        'slot: 'a,
+        R: Into<Root<'a, Ptr>>,
+        Ptr: Clone
+    {
+        unsafe { self.set(p.into().get_ptr().clone()) };
+    }
+
+    pub fn get_ptr(&self) -> &Ptr {
+        self.to_root().get_ptr()
+    }
+
+    pub fn to_root<'a>(&'a self) -> Root<'a, Ptr> {
+        // use transmute_copy since we take a reference
+        unsafe { transmute_copy::<Self, Root<'a, Ptr>>(self) }
+    }
+
+    pub fn into_root(self) -> Root<'slot, Ptr> {
+        unsafe { transmute::<Self, Root<'slot, Ptr>>(self) }
+    }
+
+    pub unsafe fn into_typed<T>(self) -> RootTypedMut<'slot, Ptr, T> {
+        unsafe { transmute(self) }
+    }
 }
 
-impl<'slot, Ptr> Deref for RootMut<'slot, Ptr> {
-    type Target = Root<'slot, Ptr>;
-
-    fn deref(&self) -> &Self::Target {
-        unsafe { std::mem::transmute(self) }
+impl<'slot, Ptr, T> From<RootTypedMut<'slot, Ptr, T>> for RootMut<'slot, Ptr> {
+    fn from(value: RootTypedMut<'slot, Ptr, T>) -> Self {
+        value.into_untyped()
     }
 }
 
@@ -169,8 +227,8 @@ impl<'slot, Ptr> RootMut<'slot, Ptr>
     }
 }
 
-// repr transparent since deref is implemented via transmute
 /// an owned root that can be passed around freely
+// repr transparent since deref is implemented via transmute
 #[repr(transparent)]
 pub struct RootOwned<Ptr> {
     root: Pin<Box<RootInner<Ptr>>>
@@ -208,6 +266,10 @@ impl<'slot, Ptr, T> RootTypedMut<'slot, Ptr, T> {
     pub fn as_untyped<'a>(&'a self) -> &'a Root<'slot, Ptr> {
         unsafe { std::mem::transmute(self) }
     }
+
+    pub fn into_untyped(self) -> RootMut<'slot, Ptr> {
+        unsafe { std::mem::transmute(self) }
+    }
 }
 
 impl<'slot, Ptr, T> Deref for RootTypedMut<'slot, Ptr, T>
@@ -236,6 +298,10 @@ pub struct RootTypedExclusive<'slot, Ptr, T> {
 
 impl<'slot, Ptr, T> RootTypedExclusive<'slot, Ptr, T> {
     pub fn as_untyped<'a>(&'a self) -> &'a Root<'slot, Ptr> {
+        unsafe { std::mem::transmute(self) }
+    }
+
+    pub fn into_untyped(self) -> RootMut<'slot, Ptr> {
         unsafe { std::mem::transmute(self) }
     }
 }
@@ -292,6 +358,15 @@ unsafe impl<'slot, Prev, Ptr> RootOverwrite<'slot, Ptr> for RootTypedMut<'slot, 
     }
 }
 
+unsafe impl<'slot, Ptr> RootOverwrite<'slot, Ptr> for RootMut<'slot, Ptr> {
+    type Out<T: 'slot> = RootTypedMut<'slot, Ptr, T>;
+
+    unsafe fn overwrite_root<T>(mut self, ptr: Ptr) -> Self::Out<T> {
+        unsafe { self.set(ptr) };
+        unsafe { self.into_typed() }
+    }
+}
+
 unsafe impl<'slot, Ptr> RootOverwrite<'slot, Ptr> for UnsetRoot<'slot, Ptr> {
     type Out<T: 'slot> = RootTypedMut<'slot, Ptr, T>;
 
@@ -301,6 +376,94 @@ unsafe impl<'slot, Ptr> RootOverwrite<'slot, Ptr> for UnsetRoot<'slot, Ptr> {
     }
 }
 
+pub unsafe trait RootClone<'slot, Ptr, Other> {
+    type Out: 'slot;
+    fn root_clone_from(self, other: Other) -> Self::Out;
+}
+
+unsafe impl<'slot, Ptr: Clone> RootClone<'slot, Ptr, Root<'_, Ptr>> for RootMut<'slot, Ptr> {
+    type Out = RootMut<'slot, Ptr>;
+
+    fn root_clone_from(mut self, other: Root<'_, Ptr>) -> Self::Out {
+        unsafe { self.set(other.get_ptr().clone()) };
+        self
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone> RootClone<'slot, Ptr, RootMut<'_, Ptr>> for RootMut<'slot, Ptr> {
+    type Out = RootMut<'slot, Ptr>;
+
+    fn root_clone_from(mut self, other: RootMut<'_, Ptr>) -> Self::Out {
+        unsafe { self.set(other.get_ptr().clone()) };
+        self
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone, T: 'slot> RootClone<'slot, Ptr, RootTypedMut<'_, Ptr, T>> for RootMut<'slot, Ptr> {
+    type Out = RootTypedMut<'slot, Ptr, T>;
+
+    fn root_clone_from(self, other: RootTypedMut<'_, Ptr, T>) -> Self::Out {
+        unsafe { self.overwrite_root(other.as_untyped().get_ptr().clone()) }
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone, T: 'slot, Prev> RootClone<'slot, Ptr, &RootTypedMut<'_, Ptr, T>> for RootTypedMut<'slot, Ptr, Prev> {
+    type Out = RootTypedMut<'slot, Ptr, T>;
+
+    fn root_clone_from(self, other: &RootTypedMut<'_, Ptr, T>) -> Self::Out {
+        unsafe { self.overwrite_root(other.as_untyped().get_ptr().clone()) }
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone, Prev> RootClone<'slot, Ptr, RootMut<'_, Ptr>> for RootTypedMut<'slot, Ptr, Prev> {
+    type Out = RootMut<'slot, Ptr>;
+
+    fn root_clone_from(self, other: RootMut<'_, Ptr>) -> Self::Out {
+        let mut r = self.into_untyped();
+        r.set_from(other);
+        r
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone> RootClone<'slot, Ptr, Root<'_, Ptr>> for UnsetRoot<'slot, Ptr> {
+    type Out = RootMut<'slot, Ptr>;
+
+    fn root_clone_from(self, other: Root<'_, Ptr>) -> Self::Out {
+        unsafe { self.set(other.get_ptr().clone()) }
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone> RootClone<'slot, Ptr, RootMut<'_, Ptr>> for UnsetRoot<'slot, Ptr> {
+    type Out = RootMut<'slot, Ptr>;
+
+    fn root_clone_from(self, other: RootMut<'_, Ptr>) -> Self::Out {
+        unsafe { self.set(other.get_ptr().clone()) }
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone> RootClone<'slot, Ptr, &RootMut<'_, Ptr>> for UnsetRoot<'slot, Ptr> {
+    type Out = RootMut<'slot, Ptr>;
+
+    fn root_clone_from(self, other: &RootMut<'_, Ptr>) -> Self::Out {
+        unsafe { self.set(other.get_ptr().clone()) }
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone, T: 'slot> RootClone<'slot, Ptr, RootTypedMut<'_, Ptr, T>> for UnsetRoot<'slot, Ptr> {
+    type Out = RootTypedMut<'slot, Ptr, T>;
+
+    fn root_clone_from(self, other: RootTypedMut<'_, Ptr, T>) -> Self::Out {
+        unsafe { self.overwrite_root(other.as_untyped().get_ptr().clone()) }
+    }
+}
+
+unsafe impl<'slot, Ptr: Clone, T: 'slot> RootClone<'slot, Ptr, &RootTypedMut<'_, Ptr, T>> for UnsetRoot<'slot, Ptr> {
+    type Out = RootTypedMut<'slot, Ptr, T>;
+
+    fn root_clone_from(self, other: &RootTypedMut<'_, Ptr, T>) -> Self::Out {
+        unsafe { self.overwrite_root(other.as_untyped().get_ptr().clone()) }
+    }
+}
 
 pub struct RootSentinel<Ptr> {
     inner: NonNull<RootInner<Ptr>>
@@ -346,10 +509,15 @@ macro_rules! root {
 
 #[macro_export]
 macro_rules! set_root {
-    ($cx:expr => $root:ident = $val:expr) => {
+    ($cx:expr => $idt1:ident $($idt2:ident)? = $val:expr) => {
         let val = $val;
         let marker = $crate::roots::TypeMarker::new(&val);
         let p = $crate::FromInCx::from_cx_unguarded(&$cx, val);
-        let $root = unsafe { $crate::roots::TypeMarker::fwd_overwrite_root(marker, $root, p) };
+        let $idt1 $($idt2)? = unsafe { 
+            $crate::roots::TypeMarker::fwd_overwrite_root(marker, $crate::set_root!(@idt $idt1 $($idt2)?), p)
+        };
     };
+
+    (@idt mut $root:ident) => { $root };
+    (@idt $root:ident) => { $root };
 }

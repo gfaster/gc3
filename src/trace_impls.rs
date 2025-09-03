@@ -35,7 +35,7 @@ impl_trivial!(String);
 macro_rules! impl_deref {
     ($($ty:path)*) => {
         $(
-        unsafe impl<P, T: Trace<P>> Trace<P> for $ty {
+        unsafe impl<P, T: Trace<P> + ?Sized> Trace<P> for $ty {
             fn trace(&self, tr: &mut Tracer<P>) {
                 let der = std::ops::Deref::deref(self);
                 der.trace(tr)
@@ -74,7 +74,7 @@ impl_tuple_single!(#[diagnostic::do_not_recommend] A);
 impl_tuple_single!(#[diagnostic::do_not_recommend] #[allow(unused)]);
 
 macro_rules! impl_iter_single {
-    ($($ty:path)*) => {
+    ($($ty:ty)*) => {
         $(
         unsafe impl<P, T: Trace<P>> Trace<P> for $ty 
         {
@@ -88,5 +88,5 @@ macro_rules! impl_iter_single {
     };
 }
 
-impl_iter_single!(Vec<T> std::collections::VecDeque<T>);
+impl_iter_single!(Vec<T> std::collections::VecDeque<T> [T]);
 impl_iter_single!(std::collections::HashSet<T> std::collections::BTreeSet<T>);

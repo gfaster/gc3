@@ -29,6 +29,7 @@ pub unsafe fn collect<Cx: Context>(cx: &Cx) {
             TraceResInner::Struct(p, mut offs) => {
                 while offs != 0 {
                     let off_cnt = offs.trailing_zeros();
+                    debug_assert_eq!(1 << off_cnt, offs & offs.wrapping_neg());
                     offs ^= 1 << off_cnt;
                     let ptr = unsafe { p.cast::<Cx::Ptr>().add(off_cnt as usize).as_ref() };
 
@@ -43,8 +44,10 @@ pub unsafe fn collect<Cx: Context>(cx: &Cx) {
 
                     if marked { continue; }
 
-                    eprintln!("marking: {obj:p}");
+                    // eprintln!("marking: {obj:p}");
                     unsafe { Cx::Alloc::set_mark(obj.cast(), layout, true) };
+
+                    unsafe { Trace::trace(obj.as_ref(), &mut tracer) };
                 }
             },
             TraceResInner::Abort => todo!("abort garbage collection"),
@@ -60,8 +63,10 @@ pub unsafe fn collect<Cx: Context>(cx: &Cx) {
 
                 if marked { continue; }
 
-                eprintln!("marking: {obj:p}");
+                // eprintln!("marking: {obj:p}");
                 unsafe { Cx::Alloc::set_mark(obj.cast(), layout, true) };
+
+                unsafe { Trace::trace(obj.as_ref(), &mut tracer) };
             },
         };
 

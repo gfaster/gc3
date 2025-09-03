@@ -1,5 +1,4 @@
-use std::ptr::NonNull;
-
+use std::{marker::PhantomData, ptr::NonNull};
 
 pub struct Tracer<Ptr> {
     pub(crate) buffer: Vec<TraceRes<Ptr>>,
@@ -34,12 +33,52 @@ pub(crate) enum TraceResInner<Ptr> {
     Abort,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct OffsetPack<T, Ptr> {
+    _phantom: PhantomData<(T, Ptr)>,
+    bits: u64,
+}
+
+impl<T, Ptr> OffsetPack<T, Ptr> {
+    pub const fn new(offsets: &[usize]) -> Self {
+        let mut bits: u64 = 0;
+        let mut i = 0;
+        while i < offsets.len() {
+            let offset = offsets[i];
+            debug_assert!(offset.trailing_zeros() >= align_of::<Ptr>().trailing_zeros());
+            debug_assert!(offset < size_of::<T>());
+
+            debug_assert!(offset.is_multiple_of(size_of::<Ptr>()));
+
+            let offset = offset / size_of::<Ptr>();
+
+            if offset >= (u64::BITS as usize) {
+                panic!("TODO: handle large offsets")
+            }
+            bits |= 1 << offset;
+            i += 1;
+        }
+        OffsetPack { 
+            _phantom: PhantomData,
+            bits
+        }
+    }
+}
+
+
 #[derive(Clone, Copy)]
 pub struct TraceRes<Ptr> {
     pub(crate) inner: TraceResInner<Ptr>,
 }
 
 impl<Ptr> TraceRes<Ptr> {
+    /// Safety: offsets used to construct `pack` must be precise valid
+    pub unsafe fn from_pack<T>(item: &T, pack: OffsetPack<T, Ptr>) -> Self {
+        assert!(align_of::<T>() >= align_of::<Ptr>());
+        Self {
+            inner: TraceResInner::Struct(NonNull::from(item).cast(), pack.bits),
+        }
+    }
 
     /// Construct using a slice of offsets from a pointer. Panics if any `offsets[i] >= 64`.
     /// Duplicates are ignored.
@@ -64,9 +103,10 @@ impl<Ptr> TraceRes<Ptr> {
                 let _ = unsafe { &*start.cast::<Ptr>().byte_add(offset).as_ptr() };
             } else {
                 // this assert is redundent under miri, but I want to keep it for normal debug
-                debug_assert!(offset.trailing_zeros() >= align_of::<Ptr>().trailing_zeros());
+                debug_assert!(offset.is_multiple_of(align_of::<Ptr>()));
+                debug_assert!(offset.is_multiple_of(size_of::<Ptr>()));
             }
-            let offset = offset >> align_of::<Ptr>().trailing_zeros();
+            let offset = offset >> size_of::<Ptr>().trailing_zeros();
             if offset >= (u64::BITS as usize) {
                 todo!("handle offset of {offset} (larger than {})", u64::BITS)
             }
