@@ -52,9 +52,11 @@ impl DynObjContainer<()> {
 
 #[diagnostic::do_not_recommend]
 unsafe impl Trace<DynPtr> for DynObjContainer<dyn DynObj> {
-    fn trace(&self, tr: &mut Tracer<DynPtr>) {
-        self.obj.trace(tr)
+    unsafe fn trace(&self, tr: &mut Tracer<DynPtr>) {
+        unsafe { self.obj.trace(tr) }
     }
+
+
 }
 
 unsafe impl Object<DynPtr> for DynObjContainer<dyn DynObj> {
@@ -64,7 +66,7 @@ unsafe impl Object<DynPtr> for DynObjContainer<dyn DynObj> {
 }
 
 unsafe impl Trace<DynPtr> for DynPtr {
-    fn trace(&self, tr: &mut Tracer<DynPtr>) {
+    unsafe fn trace(&self, tr: &mut Tracer<DynPtr>) {
         unsafe { tr.push_single(*self) };
     }
 }
@@ -80,10 +82,14 @@ unsafe impl Pointer for DynPtr {
     fn get_obj(&self) -> Option<NonNull<Self::Obj>> {
         Some(self.inner)
     }
+
+    unsafe fn trace_object(&self, tr: &mut gc3::trace::Tracer<Self>) {
+        unsafe { self.get_obj().unwrap_unchecked().as_ref().trace(tr) }
+    }
 }
 
 unsafe impl<T: DynObj> FromInCx<T> for DynPtr {
-    fn from_cx_unguarded<Cx: Context<Ptr = Self>>(cx: &Cx, val: T) -> Self {
+    fn from_cx_unguarded<Cx: Context<Ptr = Self>>(cx: &mut Cx, val: T) -> Self {
         let obj = DynObjContainer {
             ptr: MaybeUninit::uninit(),
             obj: val,
@@ -118,7 +124,7 @@ fn main() {
         }
     }
     unsafe impl Trace<DynPtr> for NoisyDrop {
-        fn trace(&self, _tr: &mut Tracer<DynPtr>) { }
+        unsafe fn trace(&self, _tr: &mut Tracer<DynPtr>) { }
     }
 
 
@@ -137,11 +143,11 @@ fn main() {
             assert_eq!(*r2, true);
             drop(d2);
             println!("dropped root of d2");
-            unsafe { cx.collect() };
+            cx.collect();
         }
         println!("alive: {}", d1.0);
     }
-    unsafe { cx.collect() };
+    cx.collect();
 
     {
         root!(cx => v);
@@ -153,7 +159,7 @@ fn main() {
         root_alloc!(cx => v = true);
         let _ = *v;
     }
-    unsafe { cx.collect() };
+    cx.collect();
 
 
 }

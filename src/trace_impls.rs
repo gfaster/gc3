@@ -1,6 +1,5 @@
 use crate::trace::Tracer;
 use std::ptr::NonNull;
-use std::alloc::Layout;
 
 use crate::{Object, trace::Trace};
 
@@ -8,7 +7,7 @@ macro_rules! impl_trivial {
     ($($ty:path)*) => {
         $(
         unsafe impl<P> Trace<P> for $ty {
-            fn trace(&self, _tr: &mut Tracer<P>) {
+            unsafe fn trace(&self, _tr: &mut Tracer<P>) {
                 
             }
         }
@@ -16,10 +15,6 @@ macro_rules! impl_trivial {
         unsafe impl<P> Object<P> for $ty {
             unsafe fn fatten(this: NonNull<()>) -> NonNull<Self> {
                 this.cast()
-            }
-
-            fn actual_layout(&self) -> Layout {
-                Layout::for_value(self)
             }
         })*
     };
@@ -36,9 +31,9 @@ macro_rules! impl_deref {
     ($($ty:path)*) => {
         $(
         unsafe impl<P, T: Trace<P> + ?Sized> Trace<P> for $ty {
-            fn trace(&self, tr: &mut Tracer<P>) {
+            unsafe fn trace(&self, tr: &mut Tracer<P>) {
                 let der = std::ops::Deref::deref(self);
-                der.trace(tr)
+                unsafe { der.trace(tr) }
             }
         }
         )*
@@ -51,10 +46,10 @@ macro_rules! impl_tuple_single {
     ($(#[$meta:meta])* $($t:ident)*) => {
         $(#[$meta])*
         unsafe impl<Ptr, $($t: Trace<Ptr>),*> Trace<Ptr> for ($($t,)*) {
-            fn trace(&self, tr: &mut Tracer<Ptr>) {
+            unsafe fn trace(&self, tr: &mut Tracer<Ptr>) {
                 #[allow(non_snake_case)]
                 let ($($t,)*) = self;
-                $($t.trace(tr);)*
+                unsafe { $($t.trace(tr);)* }
             }
         }
     };
@@ -78,9 +73,9 @@ macro_rules! impl_iter_single {
         $(
         unsafe impl<P, T: Trace<P>> Trace<P> for $ty 
         {
-            fn trace(&self, tr: &mut Tracer<P>) {
+            unsafe fn trace(&self, tr: &mut Tracer<P>) {
                 for item in self {
-                    item.trace(tr)
+                    unsafe { item.trace(tr) }
                 }
             }
         }

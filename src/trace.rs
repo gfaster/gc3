@@ -1,6 +1,10 @@
 use std::{marker::PhantomData, ptr::NonNull};
 
 pub struct Tracer<Ptr> {
+    // TODO: this is a Vec, which is not great for obvious reasons. I had an idea of changing
+    // around the traversal pointers in the allocator to implicit marked and unmarked linked lists.
+    // To facilitate that, I could make Tracer a trait and associated type on the GcAllocator. That
+    // could defer to a simple implementation as a "default".
     pub(crate) buffer: Vec<TraceRes<Ptr>>,
 }
 
@@ -146,6 +150,13 @@ impl<Ptr> TraceRes<Ptr> {
 /// advantage of letting `Trace` be implemented for arbitrary containers and even references, while
 /// continuing to allow `drop` implementations to run (with some degree of safety -- we still need
 /// to block creating roots during gc)
+///
+/// It is safe to implement `Trace<Ptr> for Ptr`. Its should just add itself to `tr`
 pub unsafe trait Trace<Ptr> {
-    fn trace(&self, tr: &mut Tracer<Ptr>);
+    /// find all the contained `Ptr`s in `Self`.
+    ///
+    /// ## Safety:
+    ///
+    /// Must not be called, directly or indirectly, in `drop`
+    unsafe fn trace(&self, tr: &mut Tracer<Ptr>);
 }

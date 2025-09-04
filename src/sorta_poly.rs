@@ -3,7 +3,7 @@ use std::ptr::NonNull;
 use crate::{Context, Pointer};
 
 pub unsafe trait FromInCx<T>: Pointer {
-    fn from_cx_unguarded<Cx: Context<Ptr = Self>>(cx: &Cx, val: T) -> Self;
+    fn from_cx_unguarded<Cx: Context<Ptr = Self>>(cx: &mut Cx, val: T) -> Self;
 
     unsafe fn get_from_ptr(p: &Self) -> Option<&T>;
 

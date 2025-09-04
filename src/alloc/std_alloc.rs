@@ -105,6 +105,7 @@ pub unsafe fn get_mark(alloc: NonNull<u8>, layout: Layout) -> bool {
 
 
 pub struct StdAllocator {
+    pressure: Cell<u8>,
     sentinel: RawBox<Allocation>,
 }
 
@@ -121,17 +122,25 @@ impl StdAllocator {
         sentinel.next.set(NonNull::from(&*sentinel));
         sentinel.prev.set(NonNull::from(&*sentinel));
         Self {
+            pressure: Cell::new(0),
             sentinel,
         }
     }
 }
 
+/// this is completely arbitrary
+fn pressure_of(layout: Layout) -> u8 {
+    (layout.size() / 1024).clamp(1, u8::MAX as usize) as u8
+}
+
 unsafe impl GcAllocator for StdAllocator {
     unsafe fn alloc(&self, layout: Layout) -> NonNull<u8> {
+        self.pressure.update(|p| p.saturating_add(pressure_of(layout)));
         unsafe { alloc(&self.sentinel, layout) }
     }
 
-    unsafe fn free(alloc: NonNull<u8>, layout: Layout) {
+    unsafe fn free(&self, alloc: NonNull<u8>, layout: Layout) {
+        self.pressure.update(|p| p.saturating_sub(pressure_of(layout)));
         unsafe { free(alloc, layout) }
     }
 
@@ -141,6 +150,14 @@ unsafe impl GcAllocator for StdAllocator {
 
     unsafe fn get_mark(alloc: NonNull<u8>, layout: Layout) -> bool {
         unsafe { get_mark(alloc, layout) }
+    }
+
+    fn pressure(&self) -> u8 {
+        self.pressure.get()
+    }
+
+    fn doing_collection(&self) {
+        self.pressure.update(|p| p / 2);
     }
 
     unsafe fn iterate_allocations(&self) -> impl Iterator<Item = NonNull<usize>> {

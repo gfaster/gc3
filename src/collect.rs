@@ -1,4 +1,4 @@
-use crate::{trace::{Trace, TraceResInner, Tracer}, Context, GcAllocator, Object, Pointer};
+use crate::{trace::{TraceResInner, Tracer}, Context, GcAllocator, Object, Pointer};
 
 
 
@@ -8,19 +8,28 @@ pub unsafe fn collect<Cx: Context>(cx: &mut Cx) {
         buffer: vec![],
     };
 
+    unsafe fn mark_and_trace<Cx: Context>(ptr: &Cx::Ptr, tracer: &mut Tracer<Cx::Ptr>) {
+        let Some(obj) = ptr.get_obj() else { return; };
+
+        let layout = unsafe { obj.as_ref().actual_layout() };
+
+        // I didn't do it initially, but doing the marking even on the roots is likely good for
+        // perf
+        let marked = unsafe { Cx::Alloc::get_mark(obj.cast(), layout) };
+        if marked { return; }
+
+        unsafe { Cx::Alloc::set_mark(obj.cast(), layout, true) };
+
+        unsafe { ptr.trace_object(tracer); }
+    }
+
     // mark just the roots
     let base = cx.root_base();
     for root in unsafe { base.iter() } {
         // Safety: If the root is on the root list, then it's been initialized
         let ptr = unsafe { (*root).p.assume_init_ref() };
 
-        let Some(obj) = ptr.get_obj() else { continue; };
-
-        let layout = unsafe { obj.as_ref().actual_layout() };
-
-        unsafe { Cx::Alloc::set_mark(obj.cast(), layout, true) };
-
-        unsafe { obj.as_ref().trace(&mut tracer) };
+        unsafe { mark_and_trace::<Cx>(ptr, &mut tracer); }
     }
 
     // iterate over all unmarked objs
@@ -33,40 +42,12 @@ pub unsafe fn collect<Cx: Context>(cx: &mut Cx) {
                     offs ^= 1 << off_cnt;
                     let ptr = unsafe { p.cast::<Cx::Ptr>().add(off_cnt as usize).as_ref() };
 
-                    let Some(obj) = ptr.get_obj() else { continue; };
-
-                    // Safety: ptr is rooted, so the allocation is valid
-                    let layout = unsafe { obj.as_ref().actual_layout() };
-
-                    // Safety: ptr is rooted, so the allocation is valid
-                    // I'm not sure if using the `actual_layout` is correct here
-                    let marked = unsafe { Cx::Alloc::get_mark(obj.cast(), layout) };
-
-                    if marked { continue; }
-
-                    // eprintln!("marking: {obj:p}");
-                    unsafe { Cx::Alloc::set_mark(obj.cast(), layout, true) };
-
-                    unsafe { Trace::trace(obj.as_ref(), &mut tracer) };
+                    unsafe { mark_and_trace::<Cx>(ptr, &mut tracer); }
                 }
             },
             TraceResInner::Abort => todo!("abort garbage collection"),
             TraceResInner::Single(ptr) => {
-                let Some(obj) = ptr.get_obj() else { continue; };
-
-                // Safety: ptr is rooted, so the allocation is valid
-                let layout = unsafe { obj.as_ref().actual_layout() };
-
-                // Safety: ptr is rooted, so the allocation is valid
-                // I'm not sure if using the `actual_layout` is correct here
-                let marked = unsafe { Cx::Alloc::get_mark(obj.cast(), layout) };
-
-                if marked { continue; }
-
-                // eprintln!("marking: {obj:p}");
-                unsafe { Cx::Alloc::set_mark(obj.cast(), layout, true) };
-
-                unsafe { Trace::trace(obj.as_ref(), &mut tracer) };
+                unsafe { mark_and_trace::<Cx>(&ptr, &mut tracer); }
             },
         };
 
@@ -86,7 +67,7 @@ pub unsafe fn collect<Cx: Context>(cx: &mut Cx) {
         } else {
             // unreachable allocation - let's free it!
             unsafe { std::ptr::drop_in_place(obj.as_ptr()) };
-            unsafe { Cx::Alloc::free(allocation.cast(), layout) };
+            unsafe { Cx::Alloc::free(alc, allocation.cast(), layout) };
         }
     }
 }

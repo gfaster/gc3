@@ -62,6 +62,10 @@ unsafe impl Pointer for Lp {
             None
         }
     }
+
+    unsafe fn trace_object(&self, tr: &mut gc3::trace::Tracer<Self>) {
+        unsafe { self.get_obj().unwrap_unchecked().as_ref().trace(tr) }
+    }
 }
 
 unsafe impl Object<Lp> for Pair {
@@ -71,7 +75,7 @@ unsafe impl Object<Lp> for Pair {
 }
 
 unsafe impl Trace<Lp> for Pair {
-    fn trace(&self, tr: &mut Tracer<Lp>) {
+    unsafe fn trace(&self, tr: &mut Tracer<Lp>) {
         const OFFS: OffsetPack<Pair, Lp> = OffsetPack::new(&[
             offset_of!(Pair, car),
             offset_of!(Pair, cdr),
@@ -92,7 +96,7 @@ pub struct Pair {
 }
 
 unsafe impl FromInCx<Pair> for Lp {
-    fn from_cx_unguarded<Cx: Context<Ptr = Self>>(cx: &Cx, val: Pair) -> Self {
+    fn from_cx_unguarded<Cx: Context<Ptr = Self>>(cx: &mut Cx, val: Pair) -> Self {
         let p = unsafe { cx.allocator().alloc(Layout::for_value(&val)).cast::<Pair>() };
         unsafe { p.write(val) };
         Lp { inner: p.as_ptr() }
@@ -192,26 +196,28 @@ fn main() {
             head.car.set(i.into());
             head.cdr.set(*next.as_untyped().get_ptr());
             head = head.root_clone_from(&next);
-            unsafe { cx.collect(); }
+            cx.collect();
         }
 
         head.car.set(Lp::from(100));
 
         // do it over!
-        let mut head = head.root_clone_from(&list);
-        for i in 5..10 {
-            root!(cx => next);
-            root_alloc!(cx => next = Pair::nil_cons());
-            head.car.set(i.into());
-            head.cdr.set(*next.as_untyped().get_ptr());
-            head = head.root_clone_from(&next);
+        for _ in 0..100 {
+            head = head.root_clone_from(&list);
+            for i in 5..10 {
+                root!(cx => next);
+                root_alloc!(cx => next = Pair::nil_cons());
+                head.car.set(i.into());
+                head.cdr.set(*next.as_untyped().get_ptr());
+                head = head.root_clone_from(&next);
+            }
         }
 
-        unsafe { cx.collect(); }
+        cx.collect();
 
         display(&cx, *list.as_untyped());
         println!();
     }
 
-    unsafe { cx.collect(); }
+    cx.collect();
 }

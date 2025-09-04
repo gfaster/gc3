@@ -526,9 +526,8 @@ macro_rules! root {
     ($cx:expr => $($idt:ident),* $(,)?) => {
         let base_root = $crate::Context::root_base(&$cx);
         $(
-        let $idt = $crate::roots::RootInner::uninit();
-        let $idt = ::std::pin::pin!($idt);
-        let $idt = $crate::roots::RootInner::link_partial($idt, base_root);
+        let root = ::std::pin::pin!($crate::roots::RootInner::uninit());
+        let $idt = $crate::roots::RootInner::link_partial(root, base_root);
         )*
     };
 }
@@ -538,7 +537,7 @@ macro_rules! root_alloc {
     ($cx:expr => $idt1:ident $($idt2:ident)? = $val:expr) => {
         let val = $val;
         let marker = $crate::roots::TypeMarker::new(&val);
-        let p = $crate::FromInCx::from_cx_unguarded(&$cx, val);
+        let p = $cx.alloc(val);
         let $idt1 $($idt2)? = unsafe { 
             $crate::roots::TypeMarker::fwd_overwrite_root(marker, $crate::root_alloc!(@idt $idt1 $($idt2)?), p)
         };

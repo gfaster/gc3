@@ -8,9 +8,15 @@ pub unsafe trait GcAllocator {
     /// Because of constraints in [`GcAllocator::iterate_allocations`], the returned allocation
     /// must always have at least the alignment of usize
     unsafe fn alloc(&self, layout: Layout) -> NonNull<u8>;
-    unsafe fn free(alloc: NonNull<u8>, layout: Layout);
+    unsafe fn free(&self, alloc: NonNull<u8>, layout: Layout);
     unsafe fn set_mark(alloc: NonNull<u8>, layout: Layout, mark: bool);
     unsafe fn get_mark(alloc: NonNull<u8>, layout: Layout) -> bool;
+
+    /// memory pressure on a scale of 0 to 255. I haven't thought much about this API.
+    fn pressure(&self) -> u8;
+
+    /// helper for memory pressure management. Called when sweep is done.
+    fn doing_collection(&self);
 
     // TODO: do I want to expose some way of storing extra bits in the header? Right now for the
     // dyn Any implementation, we have to use an extra byte (which will typically entail a lot of
