@@ -2,7 +2,7 @@
 
 use std::{alloc::Layout, any::Any, mem::MaybeUninit, ptr::NonNull};
 
-use gc3::{root, roots::RootSentinel, set_root, trace::{Trace, Tracer}, Context, ContextExt, FromInCx, GcAllocator, Object, Pointer};
+use gc3::{root, roots::RootSentinel, root_alloc, trace::{Trace, Tracer}, Context, ContextExt, FromInCx, GcAllocator, Object, Pointer};
 
 #[allow(unused_imports)]
 use gc3::roots as _;
@@ -106,7 +106,7 @@ unsafe impl<T: DynObj> FromInCx<T> for DynPtr {
 
 
 fn main() {
-    let cx = DynContext {
+    let mut cx = DynContext {
         root: unsafe { RootSentinel::new() },
         alloc: gc3::alloc::StdAllocator::new(),
     };
@@ -124,14 +124,14 @@ fn main() {
 
     {
         root!(cx => r1, r2, d1);
-        set_root!(cx => d1 = NoisyDrop("d1"));
+        root_alloc!(cx => d1 = NoisyDrop("d1"));
         {
             // this root will be dropped sooner
             root!(cx => d2);
-            set_root!(cx => d2 = NoisyDrop("d2"));
+            root_alloc!(cx => d2 = NoisyDrop("d2"));
 
-            set_root!(cx => r1 = 10);
-            set_root!(cx => r2 = true);
+            root_alloc!(cx => r1 = 10);
+            root_alloc!(cx => r2 = true);
 
             assert_eq!(*r1, 10);
             assert_eq!(*r2, true);
@@ -145,12 +145,12 @@ fn main() {
 
     {
         root!(cx => v);
-        set_root!(cx => v = NoisyDrop("v1"));
-        set_root!(cx => v = true);
-        set_root!(cx => v = NoisyDrop("v2"));
-        set_root!(cx => v = true);
-        set_root!(cx => v = NoisyDrop("v3"));
-        set_root!(cx => v = true);
+        root_alloc!(cx => v = NoisyDrop("v1"));
+        root_alloc!(cx => v = true);
+        root_alloc!(cx => v = NoisyDrop("v2"));
+        root_alloc!(cx => v = true);
+        root_alloc!(cx => v = NoisyDrop("v3"));
+        root_alloc!(cx => v = true);
         let _ = *v;
     }
     unsafe { cx.collect() };

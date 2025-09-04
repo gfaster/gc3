@@ -22,7 +22,7 @@ pub unsafe trait Context {
 }
 
 pub trait ContextExt: Context + Sized {
-    unsafe fn collect(&self) {
+    unsafe fn collect(&mut self) {
         unsafe { collect::collect(self) };
     }
 }

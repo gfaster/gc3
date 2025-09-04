@@ -44,10 +44,26 @@ impl<Ptr> RootInner<Ptr> {
         // allows for a hole in mutable aliasing, but we have to construct the pointer directly
         // from the Pin, and not from a reference.
         let this = unsafe { std::mem::transmute_copy::<Pin<&'slot mut Self>, NonNull<Self>>(&self) };
-        self.next.set(next);
-        self.prev.set(base);
+
+        // Since we're dealing only with raw pointers, there's a whole lot of aliasing analysis
+        // that we lose out on, which is particularly sad here because we use quite a bit of both
+        // stack space and instructions unnecessarily
+        //
+        // this little dance effectively just does the following two lines, but we create mutable
+        // references to the inside to aid in the compiler's aliasing analysis. We know these
+        // fields can't alias since the roots themselves are separately allocated objects.
+        //
+        // empirically, this is at best a minor improvement.
+        /*
         unsafe { (*next.as_ptr()).prev.set(this); }
         unsafe { (*base.as_ptr()).next.set(this); }
+        */
+        self.next.set(next);
+        self.prev.set(base);
+        let next_prev = unsafe { &mut *(*next.as_ptr()).prev.as_ptr() };
+        let base_next = unsafe { &mut *(*base.as_ptr()).next.as_ptr() };
+        *next_prev = this;
+        *base_next = this;
         self
     }
 }
@@ -64,8 +80,18 @@ impl<Ptr> Drop for RootInner<Ptr> {
             debug_assert_eq!(next, NonNull::dangling(), "root list is corrupted");
             return
         }
+
+        // this little dance effectively just does the following two lines, but we create mutable
+        // references to the inside to aid in the compiler's aliasing analysis. We know these
+        // fields can't alias since the roots themselves are separately allocated objects.
+        /*
         unsafe { (*next.as_ptr()).prev.set(prev) };
         unsafe { (*prev.as_ptr()).next.set(next) };
+        */
+        let next_prev = unsafe { &mut *(*next.as_ptr()).prev.as_ptr() };
+        let prev_next = unsafe { &mut *(*prev.as_ptr()).next.as_ptr() };
+        *next_prev = prev;
+        *prev_next = next;
     }
 }
 
@@ -508,13 +534,13 @@ macro_rules! root {
 }
 
 #[macro_export]
-macro_rules! set_root {
+macro_rules! root_alloc {
     ($cx:expr => $idt1:ident $($idt2:ident)? = $val:expr) => {
         let val = $val;
         let marker = $crate::roots::TypeMarker::new(&val);
         let p = $crate::FromInCx::from_cx_unguarded(&$cx, val);
         let $idt1 $($idt2)? = unsafe { 
-            $crate::roots::TypeMarker::fwd_overwrite_root(marker, $crate::set_root!(@idt $idt1 $($idt2)?), p)
+            $crate::roots::TypeMarker::fwd_overwrite_root(marker, $crate::root_alloc!(@idt $idt1 $($idt2)?), p)
         };
     };
 

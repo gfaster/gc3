@@ -1,6 +1,6 @@
 use std::{alloc::Layout, cell::Cell, mem::offset_of, ptr::NonNull};
 
-use gc3::{root, roots::{RootClone, RootSentinel}, set_root, trace::{OffsetPack, Trace, TraceRes, Tracer}, Context, ContextExt, FromInCx, GcAllocator, Object, Pointer};
+use gc3::{root, roots::{RootClone, RootSentinel}, root_alloc, trace::{OffsetPack, Trace, TraceRes, Tracer}, Context, ContextExt, FromInCx, GcAllocator, Object, Pointer};
 
 #[allow(unused_imports)]
 use gc3::roots as _;
@@ -175,20 +175,20 @@ fn display(cx: &LispContext, list: LpRoot) {
 }
 
 fn main() {
-    let cx = LispContext {
+    let mut cx = LispContext {
         root: unsafe { RootSentinel::new() },
         alloc: gc3::alloc::StdAllocator::new(),
     };
 
     {
         root!(cx => list, head, next);
-        set_root!(cx => next = Pair::nil_cons());
-        let list = list.set_from(&next);
+        root_alloc!(cx => next = Pair::nil_cons());
+        let list = list.root_clone_from(&next);
         let mut head = head.root_clone_from(&next);
 
         for i in 0..5 {
             root!(cx => next);
-            set_root!(cx => next = Pair::nil_cons());
+            root_alloc!(cx => next = Pair::nil_cons());
             head.car.set(i.into());
             head.cdr.set(*next.as_untyped().get_ptr());
             head = head.root_clone_from(&next);
@@ -197,9 +197,19 @@ fn main() {
 
         head.car.set(Lp::from(100));
 
+        // do it over!
+        let mut head = head.root_clone_from(&list);
+        for i in 5..10 {
+            root!(cx => next);
+            root_alloc!(cx => next = Pair::nil_cons());
+            head.car.set(i.into());
+            head.cdr.set(*next.as_untyped().get_ptr());
+            head = head.root_clone_from(&next);
+        }
+
         unsafe { cx.collect(); }
 
-        display(&cx, list.to_root());
+        display(&cx, *list.as_untyped());
         println!();
     }
 

@@ -3,7 +3,7 @@ use crate::{trace::{Trace, TraceResInner, Tracer}, Context, GcAllocator, Object,
 
 
 /// Run garbage collection - I'm not sure about the safety invariants
-pub unsafe fn collect<Cx: Context>(cx: &Cx) {
+pub unsafe fn collect<Cx: Context>(cx: &mut Cx) {
     let mut tracer = Tracer {
         buffer: vec![],
     };
