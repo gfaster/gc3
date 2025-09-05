@@ -1,9 +1,12 @@
+#![deny(clippy::transmute_undefined_repr)]
 use std::{cell::Cell, marker::{PhantomData, PhantomPinned}, mem::{transmute, transmute_copy, MaybeUninit}, ops::{Deref, DerefMut}, pin::Pin, ptr::NonNull};
 
-use crate::{FromInCx, Pointer};
+use crate::{Context, FromInCx, Pointer};
 
 mod convert;
 pub use convert::*;
+pub mod root_ref;
+pub use root_ref::*;
 
 pub struct RootInner<Ptr> {
     prev: Cell<NonNull<RootInner<Ptr>>>,
@@ -27,8 +30,7 @@ impl<Ptr> RootInner<Ptr> {
     /// This links only `prev` to the main root. This lets us store the pointer to base without
     /// risking collection trying to follow an uninit pointer
     pub fn link_partial<'slot>(self: Pin<&'slot mut Self>, base: &RootSentinel<Ptr>) -> UnsetRoot<'slot, Ptr> {
-        let prev : NonNull<RootInner<Ptr>> = unsafe { NonNull::new_unchecked((&raw const *base.inner.as_ptr()) as *mut _) };
-        self.prev.set(prev);
+        self.prev.set(base.inner);
         UnsetRoot { root: self }
     }
 
@@ -80,7 +82,7 @@ impl<Ptr> Drop for RootInner<Ptr> {
             // You can't rely on NonNull::dangling to be a sentinal value since it could be a valid
             // object. If NonNull::dangling was a valid object, then this assertion wouldn't fail,
             // but that's one false-negative in a sea of true-positives.
-            debug_assert_eq!(next, NonNull::dangling(), "root list is corrupted");
+            debug_assert_eq!(next, NonNull::dangling(), "root list is likely corrupted");
             return
         }
 
@@ -113,8 +115,7 @@ impl<'a, Ptr> UnsetRoot<'a, Ptr> {
     }
 
     pub fn set_from<'prev, R>(self, p: R) -> RootMut<'a, Ptr> where
-        'a: 'prev,
-        Ptr: Clone,
+        Ptr: Clone + 'prev,
         R: Into<Root<'prev, Ptr>>
     {
         unsafe { self.set(p.into().get_ptr().clone()) }
@@ -129,8 +130,7 @@ pub struct Root<'slot, Ptr> {
 
 impl<'slot, Ptr: Pointer> Root<'slot, Ptr> {
     pub fn get_ref(&self) -> Option<&Ptr::Obj> {
-        let p = unsafe { self.root.p.assume_init_ref().get_obj()? };
-        unsafe { Some(p.as_ref()) }
+        self.get_raw().map(|p| unsafe { p.as_ref() })
     }
 
     pub fn get_raw(self) -> Option<NonNull<Ptr::Obj>> {
@@ -178,9 +178,8 @@ impl<'slot, Ptr> RootMut<'slot, Ptr> {
 
     pub fn set_from<'a, R>(&mut self, p: R)
     where 
-        'slot: 'a,
         R: Into<Root<'a, Ptr>>,
-        Ptr: Clone
+        Ptr: Clone + 'a
     {
         unsafe { self.set(p.into().get_ptr().clone()) };
     }
@@ -233,17 +232,34 @@ pub struct RootOwned<Ptr> {
     root: Pin<Box<RootInner<Ptr>>>
 }
 
+impl<Ptr> RootOwned<Ptr> {
+    /// Construct a new owned root from `self`
+    pub unsafe fn from_ptr<Cx: crate::Context<Ptr = Ptr>>(cx: &Cx, ptr: Ptr) -> Self {
+        let mut root = Box::pin(RootInner::uninit());
+        unsafe { root.as_mut().link_partial(cx.root_base()).set(ptr); }
+        unsafe { root.as_mut().link_finish(); }
+        RootOwned { root }
+    }
+}
+
+// this doesn't work with any lifetime other than 'static
 impl<Ptr: 'static> Deref for RootOwned<Ptr> {
     type Target = RootMut<'static, Ptr>;
 
     fn deref(&self) -> &Self::Target {
+        // I believe this is safe...
+        // We're not transmuting a shared reference into a mutable reference, we're transmuting a
+        // <shared reference to an owned reference> 
+        // into a 
+        // <shared reference to a mutable reference>
         unsafe { std::mem::transmute(self) }
     }
 }
 
 impl<Ptr: 'static> DerefMut for RootOwned<Ptr> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        unsafe { std::mem::transmute(self) }
+        // Safety: this is semantically just Pin::as_mut, but we have a transparent wrapper
+        unsafe { transmute(self) }
     }
 }
 
@@ -262,12 +278,16 @@ pub struct RootTypedMut<'slot, Ptr, T> {
 }
 
 impl<'slot, Ptr, T> RootTypedMut<'slot, Ptr, T> {
-    pub fn as_untyped<'a>(&'a self) -> &'a Root<'slot, Ptr> {
+    pub fn as_untyped<'a>(&'a self) -> &'a Root<'a, Ptr> {
         unsafe { std::mem::transmute(self) }
     }
 
+    pub fn to_untyped<'a>(&'a self) -> Root<'a, Ptr> {
+        *self.as_untyped()
+    }
+
     pub fn into_untyped(self) -> RootMut<'slot, Ptr> {
-        unsafe { std::mem::transmute(self) }
+        RootMut { root: self.root }
     }
 }
 
@@ -281,50 +301,42 @@ impl<'slot, Ptr, T> Deref for RootTypedMut<'slot, Ptr, T>
     }
 }
 
-/// Typed root that owns the managed value, so it can be mutated
-///
-/// The `Mut` refers to the root itself, not the item. In the general case, we can't get an
-/// exclusive reference to the Pointee since Gc'd items are generally going to me marked as
-/// `'static`. We *can* get an exclusive reference right after it's been created, but that will
-/// have to be implemented in the future.
-///
-// repr transparent because as_untyped is implemented via transmute
+/// an owned root that can be passed around freely
+// repr transparent since deref is implemented via transmute
 #[repr(transparent)]
-pub struct RootTypedExclusive<'slot, Ptr, T> {
-    root: Pin<&'slot mut RootInner<Ptr>>,
-    _item: PhantomData<&'slot T>,
+pub struct RootTypedOwned<Ptr, T> {
+    root: RootOwned<Ptr>,
+    _ph: PhantomData<T>
 }
 
-impl<'slot, Ptr, T> RootTypedExclusive<'slot, Ptr, T> {
-    pub fn as_untyped<'a>(&'a self) -> &'a Root<'slot, Ptr> {
-        unsafe { std::mem::transmute(self) }
-    }
-
-    pub fn into_untyped(self) -> RootMut<'slot, Ptr> {
-        unsafe { std::mem::transmute(self) }
+impl<Ptr: FromInCx<T>, T> RootTypedOwned<Ptr, T> {
+    pub fn new<Cx: Context<Ptr = Ptr>>(cx: &mut Cx, val: T) -> Self {
+        let ptr = cx.alloc(val);
+        let root = unsafe { RootOwned::from_ptr(cx, ptr) };
+        RootTypedOwned { root, _ph: PhantomData }
     }
 }
 
-impl<'slot, Ptr, T> Deref for RootTypedExclusive<'slot, Ptr, T>
-    where Ptr: FromInCx<T>
-{
-    type Target = T;
+// this doesn't work with any lifetime other than 'static
+impl<Ptr: 'static, T: 'static> Deref for RootTypedOwned<Ptr, T> {
+    type Target = RootTypedMut<'static, Ptr, T>;
 
     fn deref(&self) -> &Self::Target {
-        unsafe { self.as_untyped().get_variant_unchecked() }
+        // I believe this is safe...
+        // We're not transmuting a shared reference into a mutable reference, we're transmuting a
+        // <shared reference to an owned reference> 
+        // into a 
+        // <shared reference to a mutable reference>
+        unsafe { std::mem::transmute(self) }
     }
 }
 
-impl<'slot, Ptr, T> DerefMut for RootTypedExclusive<'slot, Ptr, T>
-    where Ptr: FromInCx<T>
-{
+impl<Ptr: 'static, T: 'static> DerefMut for RootTypedOwned<Ptr, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        todo!()
+        // Safety: this is semantically just Pin::as_mut, but we have a transparent wrapper
+        unsafe { transmute(self) }
     }
 }
-
-
-
 
 /// internal helper type
 pub struct TypeMarker<T>(PhantomData<T>);
@@ -379,7 +391,7 @@ macro_rules! root {
         let base_root = $crate::Context::root_base(&$cx);
         let root = ::std::pin::pin!($crate::roots::RootInner::uninit());
         let linked = $crate::roots::RootInner::link_partial(root, base_root);
-        let $idt = $crate::roots::RootClone::root_clone_from($other);
+        let $idt = $crate::roots::RootClone::root_clone_from(linked, $other);
     };
     ($cx:expr => $($idt:ident),* $(,)?) => {
         let base_root = $crate::Context::root_base(&$cx);

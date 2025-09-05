@@ -1,3 +1,5 @@
+#![deny(clippy::transmute_undefined_repr)]
+
 use super::{Root, RootMut, RootOwned, RootTypedMut, UnsetRoot};
 
 /// marker trait to allow writing a typed `Ptr` to get the equivalent typed root
