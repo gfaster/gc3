@@ -137,7 +137,7 @@ unsafe impl Context for LispContext {
 }
 
 fn display(cx: &LispContext, list: LpRoot) {
-    if list.get_ptr().is_nil() {
+    if list.ptr().is_nil() {
         print!("nil");
         return;
     }
@@ -150,14 +150,14 @@ fn display(cx: &LispContext, list: LpRoot) {
         display(cx, p.to_root());
         unsafe { head.set(pair.cdr.get()); }
     } else {
-        match head.get_ptr().kind() {
+        match head.ptr().kind() {
             LpKind::Num(i) => print!("{i}"),
             LpKind::Nil | LpKind::Pair(_) => unreachable!(),
         }
         return
     }
     loop {
-        if head.get_ptr().is_nil() {
+        if head.ptr().is_nil() {
             print!(")");
             return
         }
@@ -169,7 +169,7 @@ fn display(cx: &LispContext, list: LpRoot) {
             unsafe { head.set(pair.cdr.get()) };
         } else {
             print!(" . ");
-            match head.get_ptr().kind() {
+            match head.ptr().kind() {
                 LpKind::Num(i) => print!("{i})"),
                 LpKind::Nil | LpKind::Pair(_) => unreachable!(),
             }
@@ -180,7 +180,7 @@ fn display(cx: &LispContext, list: LpRoot) {
 
 fn main() {
     let mut cx = LispContext {
-        root: unsafe { RootSentinel::new() },
+        root: RootSentinel::new(),
         alloc: gc3::alloc::StdAllocator::new(),
     };
 
@@ -194,7 +194,7 @@ fn main() {
             root!(cx => next);
             root_alloc!(cx => next = Pair::nil_cons());
             head.car.set(i.into());
-            head.cdr.set(*next.as_untyped().get_ptr());
+            head.cdr.set(*next.as_untyped().ptr());
             head = head.root_clone_from(&next);
             cx.collect();
         }
@@ -208,7 +208,7 @@ fn main() {
                 root!(cx => next);
                 root_alloc!(cx => next = Pair::nil_cons());
                 head.car.set(i.into());
-                head.cdr.set(*next.as_untyped().get_ptr());
+                head.cdr.set(*next.as_untyped().ptr());
                 head = head.root_clone_from(&next);
             }
         }

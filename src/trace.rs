@@ -9,15 +9,25 @@ pub struct Tracer<Ptr> {
 }
 
 impl<Ptr> Tracer<Ptr> {
+    /// register a single pointer to trace
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must be valid
     pub unsafe fn push_single(&mut self, ptr: Ptr) {
         unsafe { self.push(TraceRes::single(ptr)) };
     }
 
+    /// Register trace results. If you're only adding a single pointer, prefer
+    /// [`Tracer::push_single`]
+    ///
+    /// # Safety
+    ///
+    /// All pointer refered to by `res` must be valid
     pub unsafe fn push(&mut self, res: TraceRes<Ptr>) {
         // don't bother saving nop traces
-        match res.inner {
-            TraceResInner::Struct(_, i) if i == 0 => return,
-            _ => ()
+        if let TraceResInner::Struct(_, 0) = res.inner {
+            return
         }
         self.buffer.push(res);
     }
@@ -76,7 +86,11 @@ pub struct TraceRes<Ptr> {
 }
 
 impl<Ptr> TraceRes<Ptr> {
-    /// Safety: offsets used to construct `pack` must be precise valid
+    /// Create a `TraceRes` from field offsets
+    ///
+    /// # Safety
+    ///
+    /// offsets used to construct `pack` must be precise valid
     pub unsafe fn from_pack<T>(item: &T, pack: OffsetPack<T, Ptr>) -> Self {
         assert!(align_of::<T>() >= align_of::<Ptr>());
         Self {
@@ -87,7 +101,8 @@ impl<Ptr> TraceRes<Ptr> {
     /// Construct using a slice of offsets from a pointer. Panics if any `offsets[i] >= 64`.
     /// Duplicates are ignored.
     ///
-    /// ## Safety:
+    /// # Safety
+    ///
     /// - must be valid: `forall i < offsets.len(), *start.cast::<Ptr>().byte_add(offsets[i])` 
     /// - must be true `forall i < offsets.len(), offsets[i].trailing_zeros() >=
     ///   align_of::<Ptr>().trailing_zeros()`
@@ -151,11 +166,18 @@ impl<Ptr> TraceRes<Ptr> {
 /// continuing to allow `drop` implementations to run (with some degree of safety -- we still need
 /// to block creating roots during gc)
 ///
-/// It is safe to implement `Trace<Ptr> for Ptr`. Its should just add itself to `tr`
+/// It is safe to implement `Trace<Ptr> for Ptr`. It should just add itself to `tr`
+///
+/// # Safety
+///
+/// [`Trace::trace`] Must be precise and complete, though it may add `Ptr`s where
+/// [`Pointer::get_obj`] returns `None`
+///
+/// [`Pointer::get_obj`]: `crate::Pointer::get_obj`
 pub unsafe trait Trace<Ptr> {
     /// find all the contained `Ptr`s in `Self`.
     ///
-    /// ## Safety:
+    /// # Safety
     ///
     /// Must not be called, directly or indirectly, in `drop`
     unsafe fn trace(&self, tr: &mut Tracer<Ptr>);

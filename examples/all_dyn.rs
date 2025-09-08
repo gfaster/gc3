@@ -113,7 +113,7 @@ unsafe impl<T: DynObj> FromInCx<T> for DynPtr {
 
 fn main() {
     let mut cx = DynContext {
-        root: unsafe { RootSentinel::new() },
+        root: RootSentinel::new(),
         alloc: gc3::alloc::StdAllocator::new(),
     };
 

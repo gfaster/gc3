@@ -25,6 +25,16 @@ impl<Ptr> RootInner<Ptr> {
         }
     }
 
+    /// Fully link `self`
+    ///
+    /// # Safety
+    ///
+    /// The value must have been set
+    pub unsafe fn link_in_place(mut self: Pin<&mut Self>, base: &RootSentinel<Ptr>) {
+        self.as_mut().link_partial(base);
+        unsafe { self.as_mut().link_finish() };
+    }
+
     /// Partially links to the root list. You will probably always call this via [`root!`]
     ///
     /// This links only `prev` to the main root. This lets us store the pointer to base without
@@ -36,8 +46,9 @@ impl<Ptr> RootInner<Ptr> {
 
     /// Finish linking to the root list
     ///
-    /// ## Safety:
-    /// In addition to this library's implicit lifetimes, the value must have been set.
+    /// # Safety
+    ///
+    /// The value must have been set and [`Self::link_partial`] called
     unsafe fn link_finish<'slot>(self: Pin<&'slot mut Self>) -> Pin<&'slot mut Self> {
         let base = self.prev.get();
         let next = unsafe { base.as_ref().next.get() };
@@ -106,6 +117,11 @@ pub struct UnsetRoot<'a, Ptr> {
 }
 
 impl<'a, Ptr> UnsetRoot<'a, Ptr> {
+    /// Set the underying pointer to `p`
+    ///
+    /// # Safety
+    ///
+    /// - `p` must be valid (not freed by GC)
     pub unsafe fn set(self, p: Ptr) -> RootMut<'a, Ptr> {
         let mut root = unsafe { self.root.link_finish() };
         let mut dest = unsafe { root.as_mut().map_unchecked_mut(|r| &mut r.p ) };
@@ -114,15 +130,18 @@ impl<'a, Ptr> UnsetRoot<'a, Ptr> {
         RootMut { root }
     }
 
+    /// Set the underying pointer by cloning from another root
     pub fn set_from<'prev, R>(self, p: R) -> RootMut<'a, Ptr> where
         Ptr: Clone + 'prev,
         R: Into<Root<'prev, Ptr>>
     {
-        unsafe { self.set(p.into().get_ptr().clone()) }
+        unsafe { self.set(p.into().ptr().clone()) }
     }
 }
 
 // repr transparent since RootMut::deref is implemented via transmute
+// TODO: can I merge Root{,Uninit,Mut,Owned} by making them generic over &Ptr, &Uninit<Ptr>, 
+// &mut Ptr, Box<Ptr>, etc.?
 #[repr(transparent)]
 pub struct Root<'slot, Ptr> {
     root: Pin<&'slot RootInner<Ptr>>
@@ -139,17 +158,26 @@ impl<'slot, Ptr: Pointer> Root<'slot, Ptr> {
 }
 
 impl<'slot, Ptr> Root<'slot, Ptr> {
-    pub fn get_variant<'a, T>(&'a self) -> Option<&'a T> where Ptr: FromInCx<T> {
-        unsafe { Ptr::get_from_ptr(self.get_ptr()) }
+    /// Attempt to downcast using [`FromInCx::get_from_ptr`]. See the documentation on [`FromInCx`]
+    /// for discussion on its caveats
+    pub fn get_variant<T>(&self) -> Option<&T> where Ptr: FromInCx<T> {
+        unsafe { Ptr::get_from_ptr(self.ptr()) }
     }
 
-    pub unsafe fn get_variant_unchecked<'a, T>(&'a self) -> &'a T where Ptr: FromInCx<T> {
-        unsafe { Ptr::get_from_ptr_unchecked(self.get_ptr()) }
+    /// Attempt to downcast using [`FromInCx::get_from_ptr_unchecked`]. See the documentation on
+    /// on [`FromInCx`] for discussion on its caveats
+    ///
+    /// # Safety
+    ///
+    /// - `self` must have type `T`
+    pub unsafe fn get_variant_unchecked<T>(&self) -> &T where Ptr: FromInCx<T> {
+        unsafe { Ptr::get_from_ptr_unchecked(self.ptr()) }
     }
 }
 
 impl<'slot, Ptr> Root<'slot, Ptr> {
-    pub fn get_ptr(&self) -> &'slot Ptr {
+    // get a reference to the underlying pointer
+    pub fn ptr(&self) -> &'slot Ptr {
         unsafe { self.root.get_ref().p.assume_init_ref() }
     }
 }
@@ -172,49 +200,73 @@ pub struct RootMut<'slot, Ptr> {
 }
 
 impl<'slot, Ptr> RootMut<'slot, Ptr> {
+    /// Set the underying pointer to `p`
+    ///
+    /// # Safety
+    ///
+    /// - `p` must be valid (not freed by GC)
     pub unsafe fn set(&mut self, p: Ptr) {
         let _ = unsafe { self.root.as_mut().map_unchecked_mut(|r| r.p.write(p)) };
     }
 
+    /// Set the underying pointer by cloning from another root
     pub fn set_from<'a, R>(&mut self, p: R)
     where 
         R: Into<Root<'a, Ptr>>,
         Ptr: Clone + 'a
     {
-        unsafe { self.set(p.into().get_ptr().clone()) };
+        unsafe { self.set(p.into().ptr().clone()) };
     }
 
-    pub fn get_ptr(&self) -> &Ptr {
-        self.to_root().get_ptr()
+    /// Get the underlying pointer
+    pub fn ptr(&self) -> &Ptr {
+        self.to_root().ptr()
     }
 
+    /// Create a root by borrowing `self`
     pub fn to_root<'a>(&'a self) -> Root<'a, Ptr> {
         // use transmute_copy since we take a reference
         unsafe { transmute_copy::<Self, Root<'a, Ptr>>(self) }
     }
 
+    /// Create a root by taking ownership of `self`
     pub fn into_root(self) -> Root<'slot, Ptr> {
         unsafe { transmute::<Self, Root<'slot, Ptr>>(self) }
     }
 
-    pub unsafe fn into_typed<T>(self) -> RootTypedMut<'slot, Ptr, T> {
+    /// Assume `Ptr` has type `T`
+    ///
+    /// # Safety
+    ///
+    /// - `Ptr` must point to a `T`
+    pub unsafe fn into_typed<T>(self) -> RootTypedMut<'slot, Ptr, T>
+    where Ptr: FromInCx<T>
+    {
         unsafe { transmute(self) }
     }
 }
 
 impl<'slot, Ptr> RootMut<'slot, Ptr>
 {
+    /// Attempt to downcast variant.
+    ///
+    /// See [`FromInCx::get_from_ptr`] for caveats
     pub fn get_variant_mut<'a, T>(&'a mut self) -> Option<RootTypedMut<'a, Ptr, T>> 
     where Ptr: FromInCx<T>
     {
         // we don't store the actual pointer in a typed root, so this is just to check the variant
-        let _p: &T = unsafe { Ptr::get_from_ptr(self.get_ptr())? };
+        let _p: &T = unsafe { Ptr::get_from_ptr(self.ptr())? };
         Some(RootTypedMut {
             root: self.root.as_mut(),
             _item: PhantomData,
         })
     }
 
+    /// Downcast variant without checking type
+    ///
+    /// # Safety
+    ///
+    /// `self` must refer to a `T`
     pub unsafe fn get_variant_mut_unchecked<'a, T>(&'a mut self) -> RootTypedMut<'a, Ptr, T> 
     where Ptr: FromInCx<T>
     {
@@ -225,7 +277,7 @@ impl<'slot, Ptr> RootMut<'slot, Ptr>
     }
 }
 
-/// an owned root that can be passed around freely
+/// An owned root that can be passed around freely
 // repr transparent since deref is implemented via transmute
 #[repr(transparent)]
 pub struct RootOwned<Ptr> {
@@ -234,7 +286,11 @@ pub struct RootOwned<Ptr> {
 
 impl<Ptr> RootOwned<Ptr> {
     /// Construct a new owned root from `self`
-    pub unsafe fn from_ptr<Cx: crate::Context<Ptr = Ptr>>(cx: &Cx, ptr: Ptr) -> Self {
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must be valid
+    pub unsafe fn from_ptr<Cx: Context<Ptr = Ptr>>(cx: &Cx, ptr: Ptr) -> Self {
         let mut root = Box::pin(RootInner::uninit());
         unsafe { root.as_mut().link_partial(cx.root_base()).set(ptr); }
         unsafe { root.as_mut().link_finish(); }
@@ -346,8 +402,13 @@ impl<T: 'static> TypeMarker<T> {
     }
 
     /// immediately forwards to [`RootOverwrite::overwrite_root`]
+    ///
+    /// # Safety
+    ///
+    /// See: [`RootOverwrite::overwrite_root`]
     pub unsafe fn fwd_overwrite_root<'slot, Ptr, R>(self, root: R, ptr: Ptr) -> R::Out<T>
     where
+        Ptr: FromInCx<T>,
         R: RootOverwrite<'slot, Ptr>
     {
         unsafe { root.overwrite_root(ptr) }
@@ -360,22 +421,29 @@ pub struct RootSentinel<Ptr> {
 }
 
 impl<Ptr> RootSentinel<Ptr> {
-    /// Safety: I'm not sure yet
-    pub unsafe fn new() -> Self {
+    pub fn new() -> Self {
         let inner = Box::leak(Box::new(RootInner::uninit())); 
         inner.prev.set(NonNull::from(&*inner));
         inner.next.set(NonNull::from(&*inner));
         Self { inner: NonNull::from(inner) }
     }
 
-    /// Safety: no roots may be dropped while iterating
-    pub(crate) unsafe fn iter(&self) -> impl Iterator<Item = *const RootInner<Ptr>> {
+    /// # Safety
+    ///
+    /// no roots may be dropped while iterating
+    pub(crate) unsafe fn iter(&self) -> impl Iterator<Item = *const RootInner<Ptr>> + use<'_, Ptr> {
         let mut curr: *const RootInner<_> = self.inner.as_ptr();
         let end = curr;
         std::iter::from_fn(move || {
             unsafe { curr = (*curr).next.get().as_ptr() };
             (curr != end).then_some(curr) 
         })
+    }
+}
+
+impl<Ptr> Default for RootSentinel<Ptr> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

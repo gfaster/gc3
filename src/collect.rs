@@ -3,6 +3,10 @@ use crate::{trace::{TraceResInner, Tracer}, Context, GcAllocator, Object, Pointe
 
 
 /// Run garbage collection - I'm not sure about the safety invariants
+///
+/// # Safety
+///
+/// Do your best!
 pub unsafe fn collect<Cx: Context>(cx: &mut Cx) {
     let mut tracer = Tracer {
         buffer: vec![],
@@ -66,7 +70,7 @@ pub unsafe fn collect<Cx: Context>(cx: &mut Cx) {
             unsafe { Cx::Alloc::set_mark(allocation.cast(), layout, false); }
         } else {
             // unreachable allocation - let's free it!
-            unsafe { std::ptr::drop_in_place(obj.as_ptr()) };
+            unsafe { Object::finalize_in_place(obj); };
             unsafe { Cx::Alloc::free(alc, allocation.cast(), layout) };
         }
     }

@@ -14,7 +14,7 @@ pub struct Ref<'root, Ptr, T> {
 
 impl<'root, Ptr> From<Root<'root, Ptr>> for Ref<'root, Ptr, Ptr> {
     fn from(value: Root<'root, Ptr>) -> Self {
-        Ref { item: value.get_ptr(), _root: PhantomData }
+        Ref { item: value.ptr(), _root: PhantomData }
     }
 }
 

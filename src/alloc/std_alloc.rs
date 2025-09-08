@@ -128,6 +128,12 @@ impl StdAllocator {
     }
 }
 
+impl Default for StdAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// this is completely arbitrary
 fn pressure_of(layout: Layout) -> u8 {
     (layout.size() / 1024).clamp(1, u8::MAX as usize) as u8

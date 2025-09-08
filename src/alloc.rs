@@ -4,12 +4,52 @@ mod std_alloc;
 pub use std_alloc::StdAllocator;
 
 /// Allocator with support for iterating allocations and storing a mark bit in the header.
+///
+/// I think I want to move more of the collection logic into this trait, and more tightly couple
+/// the `Pointer` trait to this (in some way).
+///
+/// Features I want this trait to support (but that it can't right now):
+///
+/// - Allocations with write barriers
+/// - Incremental marking and sweeping
+/// - Implementation-specific marking behavior (e.g. tri-color marking)
+/// - "on root" hooks
+/// - Allocation age and generational behavior
+///
+/// Implementing write barriers in particular is going to be tricky because it needs to both be
+/// sound in the presence of interior mutability and remain fast for reads.
+///
+/// # Safety
+/// 
+/// Here be dragons!
 pub unsafe trait GcAllocator {
     /// Because of constraints in [`GcAllocator::iterate_allocations`], the returned allocation
     /// must always have at least the alignment of usize
+    ///
+    /// # Safety
+    ///
+    /// `layout` must not be zero I think?
     unsafe fn alloc(&self, layout: Layout) -> NonNull<u8>;
+
+    /// Free an allocation
+    ///
+    /// # Safety
+    ///
+    /// `alloc` must have been returned by [`GcAllocator::alloc`] with the same layout
     unsafe fn free(&self, alloc: NonNull<u8>, layout: Layout);
+
+    /// Set the mark of the allocation
+    ///
+    /// # Safety
+    ///
+    /// `alloc` must have been returned by [`GcAllocator::alloc`] with the same layout
     unsafe fn set_mark(alloc: NonNull<u8>, layout: Layout, mark: bool);
+
+    /// Get the mark of the allocation
+    ///
+    /// # Safety
+    ///
+    /// `alloc` must have been returned by [`GcAllocator::alloc`] with the same layout
     unsafe fn get_mark(alloc: NonNull<u8>, layout: Layout) -> bool;
 
     /// memory pressure on a scale of 0 to 255. I haven't thought much about this API.
@@ -31,6 +71,10 @@ pub unsafe trait GcAllocator {
     /// information needed to properly free allocations. Note that this implies allocations need to
     /// either store enough information to re-compute alignment or ensure properly aligned
     /// allocations by construction.
+    ///
+    /// # Safety
+    ///
+    /// Must not free any allocations while iterating
     ///
     /// [`Object`]: crate::Object
     unsafe fn iterate_allocations(&self) -> impl Iterator<Item = NonNull<usize>>;
