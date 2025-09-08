@@ -26,6 +26,9 @@ pub use sorta_poly::*;
 /// cannot be mixed together. In practice this likely means only implementing `Context` once and
 /// ensuring that only one context can be constructed (either globally or per-thread if it's not
 /// `Sync`). 
+///
+/// [`root_base`]: `Context::root_base`
+/// [`allocator`]: `Context::allocator`
 pub unsafe trait Context: Sized {
     type Ptr: Pointer;
     type Obj: Object<Self::Ptr> + ?Sized;

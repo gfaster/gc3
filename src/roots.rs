@@ -469,6 +469,7 @@ macro_rules! root {
         )*
     };
 }
+pub use root;
 
 #[macro_export]
 macro_rules! root_alloc {
@@ -484,3 +485,4 @@ macro_rules! root_alloc {
     (@idt mut $root:ident) => { $root };
     (@idt $root:ident) => { $root };
 }
+pub use root_alloc;
